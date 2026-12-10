@@ -1,5 +1,6 @@
 using Fx3uMonitor.Communication;
 using Fx3uMonitor.Controls;
+using Fx3uMonitor.Station3;
 
 namespace Fx3uMonitor.Forms;
 
@@ -8,10 +9,12 @@ namespace Fx3uMonitor.Forms;
 /// </summary>
 public sealed class MainForm : Form
 {
-    private const int PollingIntervalMs = 200;
+    private const int PollingIntervalMs = 100;
     private const int MaxLogLines = 150;
 
     private readonly Fx3uSerialClient _plcClient = new();
+    private readonly Station3SequenceRunner _sequenceRunner;
+    private readonly bool[] _currentXStates = new bool[Fx3uProtocol.PointCount];
     private readonly bool[] _currentYStates = new bool[Fx3uProtocol.PointCount];
 
     private readonly StatusLamp[] _xLamps = new StatusLamp[Fx3uProtocol.PointCount];
@@ -24,12 +27,22 @@ public sealed class MainForm : Form
     private Label _connectionStatusLabel = null!;
     private Label _lastUpdateLabel = null!;
     private TextBox _logTextBox = null!;
+    private Station3Control _station3Control = null!;
+    private FlowchartForm? _flowchartForm;
+    private DigitalTwinForm? _digitalTwinForm;
+    private Station3Snapshot? _latestStation3Snapshot;
 
     private CancellationTokenSource? _pollingCts;
     private Task? _pollingTask;
 
     public MainForm()
     {
+        _sequenceRunner = new Station3SequenceRunner(
+            readX: ct => _plcClient.ReadX0ToX17Async(ct),
+            readY: ct => _plcClient.ReadY0ToY17Async(ct),
+            forceY: (idx, on, ct) => _plcClient.ForceYAsync(idx, on, ct));
+        _sequenceRunner.StatusChanged += OnSequenceStatusChanged;
+
         InitializeComponent();
         _plcClient.LogMessage += OnPlcLogMessage;
         RefreshAvailablePorts();
@@ -40,8 +53,8 @@ public sealed class MainForm : Form
     {
         Text = "機丙機台監控 — 三菱 PLC FX3U";
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(920, 680);
-        Size = new Size(960, 720);
+        MinimumSize = new Size(960, 760);
+        Size = new Size(1020, 820);
         Font = new Font("Microsoft JhengHei UI", 9.5f, FontStyle.Regular);
         BackColor = Color.FromArgb(245, 247, 250);
 
@@ -49,18 +62,60 @@ public sealed class MainForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 4,
+            RowCount = 3,
             Padding = new Padding(12)
         };
         rootLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // 頂部連線列
-        rootLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // X 輸入監控區
-        rootLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // Y 輸出監控與控制區
-        rootLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));  // 底部通訊紀錄區
+        rootLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 76f));  // 中央功能分頁區
+        rootLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 24f));  // 底部通訊紀錄區
+
+        var tabControl = new TabControl
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 8, 0, 0)
+        };
+
+        var basicIoTab = new TabPage("基礎 I/O 監控 (X0~X17 / Y0~Y17)")
+        {
+            BackColor = Color.FromArgb(245, 247, 250),
+            Padding = new Padding(8),
+            AutoScroll = true
+        };
+        var basicIoLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            ColumnCount = 1,
+            RowCount = 2
+        };
+        basicIoLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        basicIoLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        basicIoLayout.Controls.Add(BuildXMonitorGroup(), 0, 0);
+        basicIoLayout.Controls.Add(BuildYControlGroup(), 0, 1);
+        basicIoTab.Controls.Add(basicIoLayout);
+
+        _station3Control = new Station3Control();
+        _station3Control.ForceYRequested += ForceYFromStation3Async;
+        _station3Control.RotaryZeroRequested += RotaryZeroFromStation3Async;
+        _station3Control.StartHomingRequested += () => TryStartSequence(() => _sequenceRunner.StartHoming());
+        _station3Control.StartSingleCycleRequested += () => TryStartSequence(() => _sequenceRunner.StartSingleCycle());
+        _station3Control.StartContinuousCycleRequested += () => TryStartSequence(() => _sequenceRunner.StartContinuousCycle());
+        _station3Control.StartOrAdvanceStepTuneRequested += () => TryStartSequence(() => _sequenceRunner.StartOrAdvanceStepTune());
+        _station3Control.StopSequenceRequested += async () => await _sequenceRunner.StopAsync();
+        _station3Control.InvertDirectionChanged += inv => _sequenceRunner.InvertDirectionSensor = inv;
+
+        var station3Tab = new TabPage("機丙第三題 (方向判別與姿勢調整)")
+        {
+            BackColor = Color.FromArgb(245, 247, 250)
+        };
+        station3Tab.Controls.Add(_station3Control);
+
+        tabControl.TabPages.Add(basicIoTab);
+        tabControl.TabPages.Add(station3Tab);
 
         rootLayout.Controls.Add(BuildConnectionPanel(), 0, 0);
-        rootLayout.Controls.Add(BuildXMonitorGroup(), 0, 1);
-        rootLayout.Controls.Add(BuildYControlGroup(), 0, 2);
-        rootLayout.Controls.Add(BuildLogGroup(), 0, 3);
+        rootLayout.Controls.Add(tabControl, 0, 1);
+        rootLayout.Controls.Add(BuildLogGroup(), 0, 2);
 
         Controls.Add(rootLayout);
     }
@@ -129,8 +184,38 @@ public sealed class MainForm : Form
             Text = "最後更新：--",
             AutoSize = true,
             ForeColor = Color.FromArgb(90, 96, 108),
-            Margin = new Padding(0, 7, 0, 0)
+            Margin = new Padding(0, 7, 16, 0)
         };
+
+        var openFlowchartButton = new Button
+        {
+            Text = "☀ 動作流程圖視窗",
+            Width = 136,
+            Height = 28,
+            BackColor = Color.FromArgb(14, 165, 233),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font(Font, FontStyle.Bold),
+            Cursor = Cursors.Hand,
+            Margin = new Padding(0, 2, 0, 2)
+        };
+        openFlowchartButton.FlatAppearance.BorderSize = 0;
+        openFlowchartButton.Click += (_, _) => OpenOrFocusFlowchartWindow();
+
+        var openDigitalTwinButton = new Button
+        {
+            Text = "🧊 3D 數位孿生",
+            Width = 122,
+            Height = 28,
+            BackColor = Color.FromArgb(2, 132, 199),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font(Font, FontStyle.Bold),
+            Cursor = Cursors.Hand,
+            Margin = new Padding(8, 2, 0, 2)
+        };
+        openDigitalTwinButton.FlatAppearance.BorderSize = 0;
+        openDigitalTwinButton.Click += (_, _) => OpenOrFocusDigitalTwinWindow();
 
         flow.Controls.AddRange(new Control[]
         {
@@ -139,7 +224,9 @@ public sealed class MainForm : Form
             _refreshPortsButton,
             _connectButton,
             _connectionStatusLabel,
-            _lastUpdateLabel
+            _lastUpdateLabel,
+            openFlowchartButton,
+            openDigitalTwinButton
         });
 
         panel.Controls.Add(flow);
@@ -415,6 +502,9 @@ public sealed class MainForm : Form
 
             ApplyXStates(xStates);
             ApplyYStates(yStates);
+            _latestStation3Snapshot = _station3Control.UpdateFromPlc(xStates, yStates);
+            _flowchartForm?.UpdateSnapshot(_latestStation3Snapshot);
+            _digitalTwinForm?.UpdatePlcState(true, xStates, yStates, _latestStation3Snapshot);
             _connectionStatusLabel.Text = $"狀態：已連線 ({_portComboBox.SelectedItem})";
             _connectionStatusLabel.ForeColor = Color.ForestGreen;
             _lastUpdateLabel.Text = $"最後更新：{DateTime.Now:HH:mm:ss.fff}";
@@ -478,6 +568,7 @@ public sealed class MainForm : Form
     {
         for (int i = 0; i < Fx3uProtocol.PointCount; i++)
         {
+            _currentXStates[i] = xStates[i];
             _xLamps[i].IsOn = xStates[i];
         }
     }
@@ -522,12 +613,161 @@ public sealed class MainForm : Form
         {
             button.Enabled = connected;
         }
+
+        _station3Control.SetConnectionState(connected);
+    }
+
+    private async Task ForceYFromStation3Async(int pointIndex, bool turnOn)
+    {
+        if (!_plcClient.IsConnected)
+        {
+            return;
+        }
+
+        try
+        {
+            await _plcClient.ForceYAsync(pointIndex, turnOn);
+            await RefreshBothTabsAfterWriteAsync();
+        }
+        catch (Exception ex)
+        {
+            string pointName = Fx3uProtocol.FormatPointName("Y", pointIndex);
+            AppendLog($"第三題手動控制 {pointName} 失敗：{ex.Message}");
+            MessageBox.Show(this, $"強制輸出 {pointName} 失敗：{ex.Message}", "通訊錯誤", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private async Task RotaryZeroFromStation3Async()
+    {
+        if (!_plcClient.IsConnected)
+        {
+            return;
+        }
+
+        try
+        {
+            // 依據規格：迴轉缸轉至 0° 排料位置需同時啟動 Y3 與 Y4
+            await _plcClient.ForceYAsync(Station3IoMap.Y3_RotaryB1, true);
+            await _plcClient.ForceYAsync(Station3IoMap.Y4_RotaryB2, true);
+            await RefreshBothTabsAfterWriteAsync();
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"第三題迴轉至 0° (Y3+Y4) 失敗：{ex.Message}");
+            MessageBox.Show(this, $"迴轉至 0° 失敗：{ex.Message}", "通訊錯誤", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private async Task RefreshBothTabsAfterWriteAsync()
+    {
+        bool[] latestX = await _plcClient.ReadX0ToX17Async();
+        bool[] latestY = await _plcClient.ReadY0ToY17Async();
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        ApplyXStates(latestX);
+        ApplyYStates(latestY);
+        _latestStation3Snapshot = _station3Control.UpdateFromPlc(latestX, latestY);
+        _flowchartForm?.UpdateSnapshot(_latestStation3Snapshot);
+        _digitalTwinForm?.UpdatePlcState(true, latestX, latestY, _latestStation3Snapshot);
+        _lastUpdateLabel.Text = $"最後更新：{DateTime.Now:HH:mm:ss.fff}";
+    }
+
+    private void OpenOrFocusDigitalTwinWindow()
+    {
+        if (_digitalTwinForm is { IsDisposed: false })
+        {
+            _digitalTwinForm.BringToFront();
+            _digitalTwinForm.Activate();
+            return;
+        }
+
+        _digitalTwinForm = new DigitalTwinForm(_plcClient.IsConnected);
+        _digitalTwinForm.FormClosed += (_, _) => _digitalTwinForm = null;
+        if (_plcClient.IsConnected)
+        {
+            _digitalTwinForm.UpdatePlcState(true, _currentXStates, _currentYStates, _latestStation3Snapshot);
+        }
+        _digitalTwinForm.Show(this);
+    }
+
+    private void OpenOrFocusFlowchartWindow()
+    {
+        if (_flowchartForm is { IsDisposed: false })
+        {
+            _flowchartForm.BringToFront();
+            _flowchartForm.Activate();
+            return;
+        }
+
+        _flowchartForm = new FlowchartForm();
+        _flowchartForm.FormClosed += (_, _) => _flowchartForm = null;
+        if (_plcClient.IsConnected && _latestStation3Snapshot is not null)
+        {
+            _flowchartForm.UpdateSnapshot(_latestStation3Snapshot);
+        }
+        else
+        {
+            _flowchartForm.SetDisconnected();
+        }
+        _flowchartForm.Show(this);
+    }
+
+    private void TryStartSequence(Action startAction)
+    {
+        if (!_plcClient.IsConnected)
+        {
+            return;
+        }
+
+        try
+        {
+            startAction();
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"動作啟動失敗：{ex.Message}");
+            MessageBox.Show(this, ex.Message, "無法啟動", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void OnSequenceStatusChanged(string statusText)
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        void UpdateUi()
+        {
+            _station3Control.SetSequenceRunnerState(
+                _sequenceRunner.IsRunning,
+                _sequenceRunner.CurrentMode,
+                _sequenceRunner.IsPausedAtTuneMarker,
+                statusText);
+            AppendLog($"[動作序列] {statusText}");
+        }
+
+        if (InvokeRequired)
+        {
+            BeginInvoke(UpdateUi);
+        }
+        else
+        {
+            UpdateUi();
+        }
     }
 
     private async Task DisconnectAsync(string statusText)
     {
+        await _sequenceRunner.StopAsync();
         await StopPollingAsync();
         _plcClient.Disconnect();
+        _latestStation3Snapshot = null;
+        _flowchartForm?.SetDisconnected();
+        _digitalTwinForm?.SetDisconnected();
         ResetAllIoIndicators();
         UpdateConnectionUi(connected: false, statusText: statusText);
     }
@@ -596,6 +836,10 @@ public sealed class MainForm : Form
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         StopPollingCore();
+        _sequenceRunner.StatusChanged -= OnSequenceStatusChanged;
+        _sequenceRunner.Dispose();
+        _flowchartForm?.Close();
+        _digitalTwinForm?.Close();
         _plcClient.LogMessage -= OnPlcLogMessage;
         _plcClient.Dispose();
         base.OnFormClosing(e);

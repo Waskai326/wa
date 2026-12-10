@@ -62,10 +62,27 @@ public sealed class Fx3uSerialClient : IDisposable
             {
                 ReadTimeout = timeoutMs,
                 WriteTimeout = timeoutMs,
-                Handshake = Handshake.None
+                Handshake = Handshake.None,
+                DtrEnable = true,
+                RtsEnable = true
             };
 
-            port.Open();
+            try
+            {
+                port.Open();
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                port.Dispose();
+                throw new UnauthorizedAccessException(
+                    $"{portName} 正被其他程式佔用（例如另一個 Fx3uMonitor 視窗、GX Works2 或序列埠監控工具），請先關閉佔用程式後再重試。",
+                    ex);
+            }
+            catch
+            {
+                port.Dispose();
+                throw;
+            }
             port.DiscardInBuffer();
             port.DiscardOutBuffer();
             _serialPort = port;
