@@ -324,9 +324,21 @@ public sealed class FlowchartForm : Form
 
         IReadOnlyList<FlowchartStepDefinition> activeSteps = Station3FlowchartCatalog.GetSteps(s.ActiveFlowchartMode);
         FlowchartStepDefinition? currentDef = activeSteps.FirstOrDefault(st => st.Id == s.ActiveFlowchartStepId);
+        string angleTag = s.RotaryAngle switch
+        {
+            RotaryAngleState.Plus90 => "+90°",
+            RotaryAngleState.Minus90 => "-90°",
+            RotaryAngleState.Zero => "0°",
+            _ => s.LatchedDirection switch
+            {
+                GrooveDirection.Left => "目標 +90°",
+                GrooveDirection.Right => "目標 -90°",
+                _ => "--"
+            }
+        };
         _liveStepLabel.Text = currentDef is not null
-            ? $"目前步驟：▶ [{currentDef.Id}] {currentDef.Title}"
-            : $"目前步驟：{s.ActiveFlowchartStepId}";
+            ? $"目前步驟：▶ [{currentDef.Id}] {currentDef.Title}（迴轉：{angleTag}）"
+            : $"目前步驟：{s.ActiveFlowchartStepId}（迴轉：{angleTag}）";
         _liveStepLabel.ForeColor = s.IsEmergencyStopped ? Color.Firebrick : Color.FromArgb(15, 23, 42);
 
         _continuousProgressLabel.Text = $"連續計數：{s.ContinuousCycleProgress} / 4 件";

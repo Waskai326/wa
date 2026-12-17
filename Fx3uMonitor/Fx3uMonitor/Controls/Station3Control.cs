@@ -85,11 +85,11 @@ public sealed class Station3Control : UserControl
         }
     }
 
-    public Station3Snapshot UpdateFromPlc(bool[] xStates, bool[] yStates)
+    public Station3Snapshot UpdateFromPlc(bool[] xStates, bool[] yStates, SequenceRunMode activeSequenceMode = SequenceRunMode.None)
     {
         _lastYStates = (bool[])yStates.Clone();
-        Station3Snapshot snapshot = _tracker.Update(xStates, yStates);
-        ApplySnapshot(snapshot, yStates);
+        Station3Snapshot snapshot = _tracker.Update(xStates, yStates, activeSequenceMode);
+        ApplySnapshot(snapshot, xStates, yStates);
         return snapshot;
     }
 
@@ -564,7 +564,7 @@ public sealed class Station3Control : UserControl
         return btn;
     }
 
-    private void ApplySnapshot(Station3Snapshot s, bool[] y)
+    private void ApplySnapshot(Station3Snapshot s, bool[] x, bool[] y)
     {
         _modeBannerLabel.Text = $"機台模式：{s.ModeDisplayText}";
         _modeBannerPanel.BackColor = s.IsEmergencyStopped
@@ -582,8 +582,14 @@ public sealed class Station3Control : UserControl
         SetIndicatorColor(_yellowLampIndicator, s.YellowLampOn, Color.Gold);
         SetIndicatorColor(_greenLampIndicator, s.GreenLampOn, Color.LimeGreen);
 
-        _liveDirectionValueLabel.Text = FormatDirection(s.LiveDirection);
-        _latchedDirectionValueLabel.Text = FormatDirection(s.LatchedDirection);
+        string rawX10 = x[Station3IoMap.X10_DirectionSensor] ? "ON" : "OFF";
+        _liveDirectionValueLabel.Text = $"{FormatDirection(s.LiveDirection)} (X10={rawX10})";
+        _latchedDirectionValueLabel.Text = s.LatchedDirection switch
+        {
+            GrooveDirection.Left => "左側凹槽 (+90°)",
+            GrooveDirection.Right => "右側凹槽 (-90°)",
+            _ => "待判別"
+        };
 
         _pusherStateLabel.Text = s.IsPusherFront ? "前端點 (X0)" : s.IsPusherBack ? "後端點 / 原點 (X1)" : "移動中";
         _rotaryStateLabel.Text = s.RotaryAngle switch

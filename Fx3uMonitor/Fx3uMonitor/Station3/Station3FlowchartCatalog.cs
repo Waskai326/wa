@@ -44,7 +44,7 @@ public static class Station3FlowchartCatalog
         new("S0", FlowchartModeTab.Single, "機械原點待機", "COS1=工作、COS2=單一；GL (Y17) 亮、RL 滅", FlowchartNodeShape.Terminal),
         new("S1", FlowchartModeTab.Single, "按下 ST/RST 啟動", "RL (Y15) 亮、GL (Y17) 滅，開始單一循環", FlowchartNodeShape.Process, HasTunePauseMarker: true),
         new("S2", FlowchartModeTab.Single, "推料缸推出定位", "推料缸 A (Y0) 伸出至前端點 a1 (X0=ON)", FlowchartNodeShape.Process, HasTunePauseMarker: true),
-        new("S3", FlowchartModeTab.Single, "s1 (X10) 判別凹槽方向", "凹槽在左側 (X10=ON) 或右側 (X10=OFF)？", FlowchartNodeShape.Decision),
+        new("S3", FlowchartModeTab.Single, "s1 (X10) 判別凹槽方向", "X10 持續亮=左側 (+90°) / 亮兩次以上=右側 (-90°)", FlowchartNodeShape.Decision),
         new("S4_L", FlowchartModeTab.Single, "左側：迴轉至 +90°", "迴轉缸轉至 +90° 可吸取方向 (b1 X3=ON)", FlowchartNodeShape.Process, HasTunePauseMarker: true, BranchTag: "Left"),
         new("S4_R", FlowchartModeTab.Single, "右側：迴轉至 -90°", "迴轉缸轉至 -90° 可吸取方向 (b2 X4=ON)", FlowchartNodeShape.Process, HasTunePauseMarker: true, BranchTag: "Right"),
         new("S5", FlowchartModeTab.Single, "下降並真空吸取", "升降至下位 d1 (X7=ON)，吸盤 C+ (Y5) 吸取 (ps1 X5=ON)", FlowchartNodeShape.Process, HasTunePauseMarker: true),

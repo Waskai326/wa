@@ -40,7 +40,7 @@ public sealed class Station3StateTracker
         _continuousCycleProgress = 0;
     }
 
-    public Station3Snapshot Update(bool[] x, bool[] y)
+    public Station3Snapshot Update(bool[] x, bool[] y, SequenceRunMode activeSequenceMode = SequenceRunMode.None)
     {
         ArgumentNullException.ThrowIfNull(x);
         ArgumentNullException.ThrowIfNull(y);
@@ -65,6 +65,7 @@ public sealed class Station3StateTracker
         RotaryAngleState rotaryAngle = ResolveRotaryAngle(x);
         LiftPositionState liftPosition = ResolveLiftPosition(isLiftTop, isLiftBottom);
 
+        // 實機規格：X10 感測到凹槽不會亮 (OFF) = 右側凹槽；未感測到凹槽恆亮 (ON) = 左側凹槽
         bool rawDirectionBit = x[Station3IoMap.X10_DirectionSensor];
         bool isLeftSignal = InvertDirectionSensor ? !rawDirectionBit : rawDirectionBit;
         GrooveDirection liveDirection = isPusherFront
@@ -80,14 +81,16 @@ public sealed class Station3StateTracker
                 isAtHome: isAtHome,
                 isReleaseActive: y[Station3IoMap.Y6_VacuumRelease],
                 isContinuousMode: x[Station3IoMap.X13_Cos1Mode] && x[Station3IoMap.X15_Cos2Right],
+                isRotaryLeftActive: (y[Station3IoMap.Y3_RotaryB1] && !y[Station3IoMap.Y4_RotaryB2]) || x[Station3IoMap.X3_RotaryPlus90],
+                isRotaryRightActive: (y[Station3IoMap.Y4_RotaryB2] && !y[Station3IoMap.Y3_RotaryB1]) || x[Station3IoMap.X4_RotaryMinus90],
                 liveDirection: liveDirection);
         }
 
         (Station3MachineMode mode, string modeText) = ResolveMachineMode(isEms, x, y);
-        int stepIndex = ResolveStepIndex(isEms, isAtHome, isPusherFront, isVacuumHolding, isRotaryZero, isLiftBottom, y);
+        int stepIndex = ResolveStepIndex(isEms, isAtHome, isPusherFront, isVacuumHolding, isRotaryZero, isLiftBottom, x, y);
         string stepDescription = StepNames[stepIndex];
         (FlowchartModeTab flowchartMode, string flowchartStepId) = ResolveFlowchartPosition(
-            mode, stepIndex, x, y, _latchedDirection, _continuousCycleProgress);
+            mode, activeSequenceMode, stepIndex, x, y, _latchedDirection, _continuousCycleProgress);
 
         return new Station3Snapshot(
             IsEmergencyStopped: isEms,
@@ -123,15 +126,26 @@ public sealed class Station3StateTracker
         bool isAtHome,
         bool isReleaseActive,
         bool isContinuousMode,
+        bool isRotaryLeftActive,
+        bool isRotaryRightActive,
         GrooveDirection liveDirection)
     {
         if (isPusherFront)
         {
             _cycleSeenFeed = true;
-            if (liveDirection != GrooveDirection.Unknown)
+            if (_latchedDirection == GrooveDirection.Unknown && liveDirection != GrooveDirection.Unknown)
             {
                 _latchedDirection = liveDirection;
             }
+        }
+
+        if (_cycleSeenFeed && isRotaryLeftActive)
+        {
+            _latchedDirection = GrooveDirection.Left;
+        }
+        else if (_cycleSeenFeed && isRotaryRightActive)
+        {
+            _latchedDirection = GrooveDirection.Right;
         }
 
         if (_cycleSeenFeed && isVacuumHolding)
@@ -170,6 +184,7 @@ public sealed class Station3StateTracker
 
     private static (FlowchartModeTab Mode, string StepId) ResolveFlowchartPosition(
         Station3MachineMode mode,
+        SequenceRunMode activeSequenceMode,
         int stepIndex,
         bool[] x,
         bool[] y,
@@ -179,6 +194,29 @@ public sealed class Station3StateTracker
         bool isWorkMode = x[Station3IoMap.X13_Cos1Mode];
         bool isStepTune = x[Station3IoMap.X14_Cos2Left];
         bool isContinuous = x[Station3IoMap.X15_Cos2Right];
+
+        if (activeSequenceMode == SequenceRunMode.Homing)
+        {
+            isWorkMode = false;
+        }
+        else if (activeSequenceMode == SequenceRunMode.SingleCycle)
+        {
+            isWorkMode = true;
+            isStepTune = false;
+            isContinuous = false;
+        }
+        else if (activeSequenceMode == SequenceRunMode.ContinuousCycle)
+        {
+            isWorkMode = true;
+            isStepTune = false;
+            isContinuous = true;
+        }
+        else if (activeSequenceMode == SequenceRunMode.StepTune)
+        {
+            isWorkMode = true;
+            isStepTune = true;
+            isContinuous = false;
+        }
 
         if (!isWorkMode || mode is Station3MachineMode.HomingIdle or Station3MachineMode.HomingRunning)
         {
@@ -246,18 +284,32 @@ public sealed class Station3StateTracker
         if (stepIndex == 2) return (FlowchartModeTab.Single, "S3");
         if (stepIndex == 3)
         {
-            if (x[Station3IoMap.X7_LiftBottom] || x[Station3IoMap.X5_VacuumPressure] || y[Station3IoMap.Y5_VacuumSuction])
+            bool isDescendingOrHolding =
+                x[Station3IoMap.X7_LiftBottom]
+                || x[Station3IoMap.X5_VacuumPressure]
+                || y[Station3IoMap.Y7_LiftMotor];
+
+            if (isDescendingOrHolding)
             {
                 return (FlowchartModeTab.Single, "S5");
             }
-            if (latchedDirection == GrooveDirection.Left || x[Station3IoMap.X3_RotaryPlus90])
+
+            bool isPlus90 = (y[Station3IoMap.Y3_RotaryB1] && !y[Station3IoMap.Y4_RotaryB2])
+                || x[Station3IoMap.X3_RotaryPlus90]
+                || latchedDirection == GrooveDirection.Left;
+            if (isPlus90)
             {
                 return (FlowchartModeTab.Single, "S4_L");
             }
-            if (latchedDirection == GrooveDirection.Right || x[Station3IoMap.X4_RotaryMinus90])
+
+            bool isMinus90 = (y[Station3IoMap.Y4_RotaryB2] && !y[Station3IoMap.Y3_RotaryB1])
+                || x[Station3IoMap.X4_RotaryMinus90]
+                || latchedDirection == GrooveDirection.Right;
+            if (isMinus90)
             {
                 return (FlowchartModeTab.Single, "S4_R");
             }
+
             return (FlowchartModeTab.Single, "S3");
         }
         if (stepIndex == 4)
@@ -277,6 +329,7 @@ public sealed class Station3StateTracker
         bool isVacuumHolding,
         bool isRotaryZero,
         bool isLiftBottom,
+        bool[] x,
         bool[] y)
     {
         if (isEms)
@@ -298,7 +351,12 @@ public sealed class Station3StateTracker
             return 4;
         }
 
-        if (_cycleSeenVacuum || isLiftBottom || y[Station3IoMap.Y5_VacuumSuction] || y[Station3IoMap.Y7_LiftMotor])
+        bool isRotaryActive =
+            (y[Station3IoMap.Y3_RotaryB1] ^ y[Station3IoMap.Y4_RotaryB2])
+            || x[Station3IoMap.X3_RotaryPlus90]
+            || x[Station3IoMap.X4_RotaryMinus90];
+
+        if (_cycleSeenVacuum || isLiftBottom || isRotaryActive || y[Station3IoMap.Y5_VacuumSuction] || y[Station3IoMap.Y7_LiftMotor])
         {
             return 3;
         }

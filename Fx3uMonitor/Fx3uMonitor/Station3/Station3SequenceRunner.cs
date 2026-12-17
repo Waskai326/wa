@@ -196,28 +196,69 @@ public sealed class Station3SequenceRunner : IDisposable
 
         await _forceY(Station3IoMap.Y17_GreenLamp, false, ct);
         await _forceY(Station3IoMap.Y15_RedLamp, true, ct);
+        await _forceY(Station3IoMap.Y3_RotaryB1, false, ct);
+        await _forceY(Station3IoMap.Y4_RotaryB2, false, ct);
 
         if (isStepTune)
         {
             await WaitForStepTuneContinueAsync("調機 #1：已啟動，請按「下一步 (#)」執行推料定位", ct);
         }
 
-        // 1. 推料缸推出定位 (X0)
-        EmitStatus("步驟 1：推料缸推出至前端點 (X0)...");
-        await _forceY(Station3IoMap.Y0_PusherExtend, true, ct);
-        await WaitUntilAsync(x => x[Station3IoMap.X0_PusherFront], "推料前端點 X0", ct);
+        // 1. 推料缸推出定位 (X0)，全程高頻取樣 X10 亮起次數（邊緣上升次數）
+        //    實機規格：X10 亮兩次以上 (ON->OFF->ON) = 右側 (-90°)；持續亮著 (僅亮一次) = 左側 (+90°)
+        EmitStatus("步驟 1：推料缸推出至前端點 (X0) 並偵測 X10 脈衝次數...");
+        bool[] xInitial = await ReadXCheckedAsync(ct);
+        bool prevX10 = xInitial[Station3IoMap.X10_DirectionSensor];
+        int x10RisingEdges = prevX10 ? 1 : 0;
+        bool sawX10DropAfterOn = false;
 
-        // 等待推料定位穩定後再重新讀取 X10 方向感測器
-        if (_directionSettleDelayMs > 0)
+        void SampleX10(bool currentX10)
         {
-            await Task.Delay(_directionSettleDelayMs, ct);
+            if (!prevX10 && currentX10)
+            {
+                x10RisingEdges++;
+            }
+            if (x10RisingEdges >= 1 && !currentX10)
+            {
+                sawX10DropAfterOn = true;
+            }
+            prevX10 = currentX10;
         }
-        bool[] xAtFront = await ReadXCheckedAsync(ct);
 
-        // 2. 讀取 X10 判別凹槽方向
-        bool rawDir = xAtFront[Station3IoMap.X10_DirectionSensor];
-        bool isLeft = InvertDirectionSensor ? !rawDir : rawDir;
-        EmitStatus($"步驟 2：s1 (X10={(rawDir ? "ON" : "OFF")}) 判別為{(isLeft ? "左側" : "右側")}凹槽...");
+        await _forceY(Station3IoMap.Y0_PusherExtend, true, ct);
+
+        DateTime frontDeadline = DateTime.UtcNow.AddMilliseconds(_stepTimeoutMs);
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            bool[] xSample = await ReadXCheckedAsync(ct);
+            SampleX10(xSample[Station3IoMap.X10_DirectionSensor]);
+            if (xSample[Station3IoMap.X0_PusherFront])
+            {
+                break;
+            }
+            if (DateTime.UtcNow >= frontDeadline)
+            {
+                throw new TimeoutException($"等待「推料前端點 X0」逾時（超過 {_stepTimeoutMs} ms）。");
+            }
+        }
+
+        // 到達 X0 後於穩定期間繼續取樣 X10，確保不漏掉最後一段上升緣
+        DateTime settleEnd = DateTime.UtcNow.AddMilliseconds(_directionSettleDelayMs);
+        bool[] xAtFront = await ReadXCheckedAsync(ct);
+        SampleX10(xAtFront[Station3IoMap.X10_DirectionSensor]);
+        while (DateTime.UtcNow < settleEnd)
+        {
+            ct.ThrowIfCancellationRequested();
+            xAtFront = await ReadXCheckedAsync(ct);
+            SampleX10(xAtFront[Station3IoMap.X10_DirectionSensor]);
+        }
+
+        // 2. 依 X10 亮起次數判別方向：亮 2 次以上 = 右側 (-90°)；持續亮著 (1 次) = 左側 (+90°)
+        bool isRightByPulse = x10RisingEdges >= 2;
+        bool isLeft = InvertDirectionSensor ? isRightByPulse : !isRightByPulse;
+        EmitStatus(
+            $"步驟 2：s1 (X10 亮起次數={x10RisingEdges}, 曾熄滅={sawX10DropAfterOn}, 末態={(xAtFront[Station3IoMap.X10_DirectionSensor] ? "ON" : "OFF")}) → 判別為{(isLeft ? "左側 (+90°)" : "右側 (-90°)")}凹槽");
 
         if (isStepTune)
         {
@@ -240,14 +281,15 @@ public sealed class Station3SequenceRunner : IDisposable
             await WaitForStepTuneContinueAsync("調機 #3：迴轉到位，請按「下一步 (#)」下降並吸取", ct);
         }
 
-        // 4. 升降下降 (X7) + 真空吸取 (Y5 / X5)
-        EmitStatus("步驟 4：升降下降並真空吸取...");
+        // 4. 先開真空 (Y6=OFF, Y5=ON)，再啟動升降下降 (Y7 -> X7) 並等待真空確認 (X5)
+        EmitStatus("步驟 4：開啟真空 (Y5=ON, Y6=OFF) 並升降下降吸取...");
+        await _forceY(Station3IoMap.Y6_VacuumRelease, false, ct);
+        await _forceY(Station3IoMap.Y5_VacuumSuction, true, ct);
+
         await _forceY(Station3IoMap.Y7_LiftMotor, true, ct);
         await WaitUntilAsync(x => x[Station3IoMap.X7_LiftBottom], "升降下端點 X7", ct);
         await _forceY(Station3IoMap.Y7_LiftMotor, false, ct);
 
-        await _forceY(Station3IoMap.Y6_VacuumRelease, false, ct);
-        await _forceY(Station3IoMap.Y5_VacuumSuction, true, ct);
         await WaitUntilAsync(x => x[Station3IoMap.X5_VacuumPressure], "真空壓力開關 X5", ct);
 
         // 延遲確保真空完整吸住工件後再退回推料缸並往上

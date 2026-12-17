@@ -133,7 +133,7 @@ public sealed class Station3StateTrackerTests
         var tracker = new Station3StateTracker { InvertDirectionSensor = true };
         (bool[] x, bool[] y) = CreateNormalStandbyIo();
         x[Station3IoMap.X0_PusherFront] = true;
-        x[Station3IoMap.X10_DirectionSensor] = true;
+        x[Station3IoMap.X10_DirectionSensor] = true; // 預設為 Left，反轉後為 Right
 
         Station3Snapshot snapshot = tracker.Update(x, y);
 
@@ -173,20 +173,36 @@ public sealed class Station3StateTrackerTests
         Assert.Equal(FlowchartModeTab.Continuous, contSnap.ActiveFlowchartMode);
         Assert.Equal("C1", contSnap.ActiveFlowchartStepId);
 
-        // 4. 單一循環模式左側分支 (S4_L)
-        var singleTracker = new Station3StateTracker();
+        // 4. 單一循環模式左側分支 (+90° -> S4_L, X10=ON) 與右側分支 (-90° -> S4_R, X10=OFF)
+        var singleLeftTracker = new Station3StateTracker();
         (x, y) = CreateNormalStandbyIo();
         x[Station3IoMap.X1_PusherBack] = false;
         x[Station3IoMap.X0_PusherFront] = true;
         x[Station3IoMap.X10_DirectionSensor] = true;
-        singleTracker.Update(x, y);
+        singleLeftTracker.Update(x, y, SequenceRunMode.SingleCycle);
 
         x[Station3IoMap.X0_PusherFront] = false;
         x[Station3IoMap.X3_RotaryPlus90] = true;
-        y[Station3IoMap.Y7_LiftMotor] = true;
-        Station3Snapshot singleLeftSnap = singleTracker.Update(x, y);
+        y[Station3IoMap.Y3_RotaryB1] = true;
+        y[Station3IoMap.Y5_VacuumSuction] = true; // 步驟四先開真空不應跳過 S4_L
+        Station3Snapshot singleLeftSnap = singleLeftTracker.Update(x, y, SequenceRunMode.SingleCycle);
         Assert.Equal(FlowchartModeTab.Single, singleLeftSnap.ActiveFlowchartMode);
         Assert.Equal("S4_L", singleLeftSnap.ActiveFlowchartStepId);
+
+        var singleRightTracker = new Station3StateTracker();
+        (x, y) = CreateNormalStandbyIo();
+        x[Station3IoMap.X1_PusherBack] = false;
+        x[Station3IoMap.X0_PusherFront] = true;
+        x[Station3IoMap.X10_DirectionSensor] = false;
+        singleRightTracker.Update(x, y, SequenceRunMode.SingleCycle);
+
+        x[Station3IoMap.X0_PusherFront] = false;
+        x[Station3IoMap.X4_RotaryMinus90] = true;
+        y[Station3IoMap.Y4_RotaryB2] = true;
+        y[Station3IoMap.Y5_VacuumSuction] = true;
+        Station3Snapshot singleRightSnap = singleRightTracker.Update(x, y, SequenceRunMode.SingleCycle);
+        Assert.Equal(FlowchartModeTab.Single, singleRightSnap.ActiveFlowchartMode);
+        Assert.Equal("S4_R", singleRightSnap.ActiveFlowchartStepId);
     }
 
     [Fact]

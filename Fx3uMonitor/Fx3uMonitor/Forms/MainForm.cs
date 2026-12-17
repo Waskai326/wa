@@ -502,7 +502,7 @@ public sealed class MainForm : Form
 
             ApplyXStates(xStates);
             ApplyYStates(yStates);
-            _latestStation3Snapshot = _station3Control.UpdateFromPlc(xStates, yStates);
+            _latestStation3Snapshot = _station3Control.UpdateFromPlc(xStates, yStates, _sequenceRunner.CurrentMode);
             _flowchartForm?.UpdateSnapshot(_latestStation3Snapshot);
             _digitalTwinForm?.UpdatePlcState(true, xStates, yStates, _latestStation3Snapshot);
             _connectionStatusLabel.Text = $"狀態：已連線 ({_portComboBox.SelectedItem})";
@@ -669,7 +669,7 @@ public sealed class MainForm : Form
 
         ApplyXStates(latestX);
         ApplyYStates(latestY);
-        _latestStation3Snapshot = _station3Control.UpdateFromPlc(latestX, latestY);
+        _latestStation3Snapshot = _station3Control.UpdateFromPlc(latestX, latestY, _sequenceRunner.CurrentMode);
         _flowchartForm?.UpdateSnapshot(_latestStation3Snapshot);
         _digitalTwinForm?.UpdatePlcState(true, latestX, latestY, _latestStation3Snapshot);
         _lastUpdateLabel.Text = $"最後更新：{DateTime.Now:HH:mm:ss.fff}";
